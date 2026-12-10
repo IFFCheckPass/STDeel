@@ -1,4 +1,4 @@
-/// 设置页 - 思谛 STDeel（v0.10.1 卡片化）
+/// 设置页 - 思谛 STDeel（v0.10.2 卡片化）
 ///
 /// 每类设置收纳为「可点击展开」的卡片，折叠时仅显示一行标题与关键摘要，
 /// 减少屏幕空间占用。点击标题展开全部配置。
@@ -445,7 +445,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           // 收纳：缓存情况、故障码记录与日志导出、GitHub 更新
           _ExpCard(
             title: '关于软件',
-            summary: '版本 v0.10.1'
+            summary: '版本 v0.10.2'
                 '${_cacheStats == null ? '' : ' · 缓存 ${_cacheStats!.humanSize}'}',
             icon: Icons.system_update_alt,
             expanded: _expanded.contains('about'),
@@ -456,7 +456,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           const SizedBox(height: 12),
           Center(
             child: Text(
-              '思谛 STDeel · v0.10.1',
+              '思谛 STDeel · v0.10.2',
               style: TextStyle(fontSize: 11, color: G.textFaint),
             ),
           ),

@@ -4,6 +4,30 @@
 > （工具链/依赖/签名/构建/上传命令）写入本文，以备下次使用**，并随仓库同步 `main`。
 > 最新一次成功的构建过程见底部「累计记录」。
 
+## 当前构建与发布流程（v0.10.2 起：双端 CI）
+
+> 历史手工流程保留在下方「累计记录」中；日常发布只走以下 CI 流程。
+
+### Android（GitHub Actions）
+- 工作流：`.github/workflows/build-android.yml`
+- 触发：推送 `v<版本号>` tag（或手动 `workflow_dispatch`）
+- 签名：Secrets `ANDROID_KEYSTORE_BASE64` / `ANDROID_KEY_PROPERTIES_BASE64` 解码到 `android/`，
+  注入 `signingEnabled=true` 后执行 `flutter build apk --release`
+- 校验：`apksigner` 断言 `v1=false`、`v2=true`、`v3=false`、证书 SHA-256 `ed7379e8…bf933`、
+  且无 `META-INF/*.RSA`
+- 产物：`app-<版本号>.apk` → `gh release upload v<版本号> --clobber`
+
+### Windows（GitHub Actions）
+- 工作流：`.github/workflows/build-windows.yml`（`feature/windows-support` 分支）
+- 触发：push 到 `feature/windows-support`
+- 产物：`stdeel-setup-<版本号>.exe` → 同 tag `--clobber`
+
+### 发布顺序
+1. 改版本号（`pubspec.yaml` + 设置页角标）→ commit / push `main`
+2. `git tag v<版本号> && git push origin v<版本号>` → 触发 APK 构建
+3. 将 `main` 文件同步到 `feature/windows-support` 并 push → 触发 exe 构建
+4. `gh release view v<版本号> --json assets` 确认双端产物齐全
+
 ## 一、环境准备（首次一次性）
 
 ### 1.1 Flutter SDK
