@@ -7,7 +7,7 @@
 #
 # 作用（按 AGENTS.md 的“编译环境自愈”规则）：
 #   1) 若工具链缺失则自主安装 Flutter SDK 与 Android SDK
-#   2) 从 feature/signing-config 分支取签名文件（仅构建用，不并入 main）
+#   2) 准备签名文件（本地 android/ 或环境变量中的 Base64，不存仓库）
 #   3) pub get → build_runner 生成代码 → analyze → 签名构建 APK
 #   4) 产物改名为 app-<版本号>.apk
 #   5) 按版本规则上传 GitHub Release / Pre-Release
@@ -159,19 +159,20 @@ if [ ! -f "$ANDROID_HOME/platforms/android-36/android.jar" ]; then
   rm -rf /tmp/p36 /tmp/platform-36.zip
 fi
 
-# ---------- 3. 取签名文件（不并入库/不合并分支） ----------
-echo "==> 从 feature/signing-config 分支取签名文件（仅本地构建）"
-# 本地无该分支时从远端创建（仅本地 ref，绝不合并 main）
-if ! git rev-parse --verify feature/signing-config >/dev/null 2>&1; then
-  git fetch origin feature/signing-config 2>/dev/null || true
-  git branch feature/signing-config FETCH_HEAD 2>/dev/null || true
-fi
-if git checkout feature/signing-config -- android/upload-keystore.jks android/key.properties 2>/dev/null \
-   && [ -f android/upload-keystore.jks ] && [ -f android/key.properties ]; then
-  echo "已取得签名文件；构建完成后会恢复并清理。"
+# ---------- 3. 取签名文件（不存仓库） ----------
+echo "==> 准备签名文件（本地 android/ 或 Actions Secrets）"
+if [ ! -f android/upload-keystore.jks ] || [ ! -f android/key.properties ]; then
+  if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] && [ -n "${ANDROID_KEY_PROPERTIES_BASE64:-}" ]; then
+    printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/upload-keystore.jks
+    printf '%s' "$ANDROID_KEY_PROPERTIES_BASE64" | base64 -d > android/key.properties
+    echo "已从环境变量解码签名文件。"
+  else
+    echo "!! 缺少签名文件：请把 upload-keystore.jks 与 key.properties 放入 android/，"
+    echo "   或设置 ANDROID_KEYSTORE_BASE64 / ANDROID_KEY_PROPERTIES_BASE64。"
+    exit 1
+  fi
 else
-  echo "!! 无法取得签名文件，终止构建（防止产出 debug 签名 APK）。"
-  exit 1
+  echo "已检测到本地签名文件。"
 fi
 
 # ---------- 4/5. 构建 ----------

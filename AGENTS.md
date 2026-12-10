@@ -50,14 +50,13 @@
 
 ## 强制执行约束（不可协商，无论如何均不得违反）
 
-### 签名分支禁止合并 / 禁止 PR
-- 分支 **`feature/signing-config`** 仅用于留存统一签名的必要文件：
-  - `android/upload-keystore.jks`（签名证书）
-  - `android/key.properties`（密钥口令，含敏感信息）
-- **严禁**将该分支合并到 `main` 或任何其他分支，合并命令一律不得执行。
-- **严禁**以任何形式对该分支发起、创建或合并 Pull Request / Merge Request，也不得把它作为目标分支或源分支参与任何合并。
-- 该分支上的文件带有 `.gitignore` 忽略 + 敏感口令，合并会污染主分支并泄露密钥凭证。
-- 无论后续需求如何表述（如"统一签名""解决安装失败""同步签名"），只要涉及把该分支并入主分支或提 PR，一律拒绝并提醒用户此约束。
+### 签名密钥保管（不可协商）
+- **签名密钥严禁进入仓库**：`android/upload-keystore.jks`、`android/key.properties` 均已被 `.gitignore` 忽略，任何提交、Release 资产、日志、文档、对话中都不得出现密钥内容。
+- 存放方式：
+  - CI（GitHub Actions）：从仓库 Secrets `ANDROID_KEYSTORE_BASE64` / `ANDROID_KEY_PROPERTIES_BASE64` 解码到 `android/` 使用；
+  - 本地构建：由用户把两个文件放入 `android/`，仅本机使用。
+- 历史分支 `feature/signing-config` 已删除，**严禁重建任何包含密钥的分支，严禁发起包含密钥的 PR/合并**。
+- 若怀疑密钥泄露，立即轮换密钥，并优先评估「旧版导出备份 → 卸载 → 新版导入」的迁移方案，避免破坏用户数据。
 
 ### Windows 适配分支隔离 / 禁止合并
 - 分支 **`feature/windows-support`** 专门用于 Windows 桌面版适配开发：
@@ -71,21 +70,21 @@
 
 ### 代码同步（自执行，无需用户提醒）
 - **每次更改代码后，必须自行将最新代码提交并推送到 `main`**（先 `git push` 该 commit）。
-- **每次构建 APK 后，必须自行上传产物到 GitHub** 并按下方版本规则发布。
+- **Android APK 由 GitHub Actions 构建发布**（`.github/workflows/build-android.yml`）：推送 `v<版本号>` tag 后自动构建、校验「仅 v2 签名」并上传到同一 tag 的 Release。
 - 若推送因凭据未配置而失败，应自行执行 `gh auth setup-git` 后再推送。
 
 ### 编译环境自愈（自执行，禁止打断用户）
 - 遇到编译问题或环境缺失（Flutter / Dart / Android SDK 等）时，**完全自主完成**环境配置、签名统一与打包签名工作：
   - 自行安装 / 定位 Flutter SDK 与 Android SDK，补齐缺失的依赖与平台产物。
-  - 签名统一引用 `feature/signing-config` 分支留存的 `upload-keystore.jks` 与 `key.properties`（只用于本地构建，**不得**把密钥文件或该分支并入 `main`，遵守上方签名分支约束）。
+  - 签名文件不存仓库：CI 由 Secrets 解码；本地构建需事先把 `upload-keystore.jks` 与 `key.properties` 放入 `android/`（已被 `.gitignore` 忽略）。
 - **无需、也不得通知用户请求决策**；直接继续推进编译、签名、打包。
-- 打包好的 APK 按前述产物命名规则（`app-<版本号>.apk`）与版本发布规则（Release / Pre-Release 判定）**自主上传到 GitHub Releases**。
+- 打包好的 APK 按前述产物命名规则（`app-<版本号>.apk`）与版本发布规则（Release / Pre-Release 判定）由 `build-android` Actions **自动上传到 GitHub Releases**。
 - **每次成功编译后，将一整套环境准备与编译过程（工具链安装/依赖/签名/构建/上传命令）写入 `docs/BUILD.md`**，以备下次使用；该文档随仓库提交同步到 `main`。
 - Windows 桌面版构建流程单独记录于 **`docs/BUILD-win.md`**（随 Windows 分支维护）；Windows 构建产物命名 `stdeel-setup-<版本号>.exe`，上传到同一版本 tag 的 GitHub Release（Release/Pre-Release 判定与 APK 一致）。
 - **双端同步发布（强制，不可协商）**：
   - **每次版本更新发布，必须同时产出 Android APK（`app-<版本号>.apk`）与 Windows 安装器（`stdeel-setup-<版本号>.exe`）双端产物，并上传到同一版本 tag 的 GitHub Release**，不允许只发布单端。
-  - 流程：APK 由本仓库 `main` 直接构建发布；exe 由 `build-windows` GitHub Actions 在 `feature/windows-support` 分支（合并最新 `main` 后）自动构建并 `gh release upload v<版本号> --clobber` 上传。
-  - 因此**每次改代码发布时，除提交推送 `main` 外，必须将 `main` 合并同步到 `feature/windows-support` 并 push 触发 Windows 构建**，然后确认该版本 tag 下 APK 与 exe 均已就位。
+  - 流程：推送 `main` → 推送 `v<版本号>` tag 触发 `build-android` Actions 构建并上传 APK；再把 `main` 文件同步到 `feature/windows-support` 并 push，触发 `build-windows` Actions 构建并 `gh release upload v<版本号> --clobber` 上传 exe。
+  - 最后确认该版本 tag 下 APK 与 exe 均已就位（`gh release view v<版本号> --json assets`）。
 
 ### APK 签名方案强制规则（不可协商）
 - **Android APK 签名方案必须固定为「仅 v2」（`enableV1Signing = false; enableV2Signing = true; enableV3Signing = false`）**，与 0.7.4 完全一致，见 `android/app/build.gradle.kts`。
