@@ -182,6 +182,11 @@ echo "==> 临时启用 release 签名（gradle.properties 注入 signingEnabled=
 cp android/gradle.properties /tmp/gradle.properties.bak
 printf '\n# 临时注入：启用 release 签名（构建后由脚本恢复）\nsigningEnabled=true\n' >> android/gradle.properties
 trap 'cp /tmp/gradle.properties.bak android/gradle.properties 2>/dev/null || true' EXIT
+# 受限沙箱网络需要本地代理（CI / 普通环境不注入，避免 Connection refused）
+if (echo > /dev/tcp/127.0.0.1/18080) 2>/dev/null; then
+  printf '\nsystemProp.http.proxyHost=127.0.0.1\nsystemProp.http.proxyPort=18080\nsystemProp.https.proxyHost=127.0.0.1\nsystemProp.https.proxyPort=18080\n' >> android/gradle.properties
+  echo "==> 已注入本地代理 127.0.0.1:18080"
+fi
 
 echo "==> pub get / 生成代码 / 分析 / 构建"
 flutter pub get

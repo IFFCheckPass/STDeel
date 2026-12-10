@@ -52,7 +52,7 @@
 - Gradle 8.x（本机 8.14.5）。
 
 ### 1.4 网络（受限容器）
-- 通过代理 `http://127.0.0.1:18080`（环境变量 `HTTP(S)_PROXY`；`android/gradle.properties` 也配置了 systemProp 代理）。
+- 受限容器通过代理 `http://127.0.0.1:18080`（环境变量 `HTTP(S)_PROXY`）；该代理**不再写入仓库**，由 `scripts/build-release.sh` 在代理端口可达时临时注入 `android/gradle.properties`，构建后还原。CI 不注入。
 - 注意：`storage.googleapis.com` 大文件下载可能很慢（受容器限速）；如中断可用 `curl -C -` 续传。
 
 ## 二、构建与发布流程
