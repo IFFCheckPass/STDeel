@@ -905,3 +905,16 @@ rm -f android/upload-keystore.jks android/key.properties
   触发 Actions 构建 `stdeel-setup-0.10.1.exe` 同 tag。
   - 链接：https://github.com/IFFCheckPass/STDeel/releases/tag/v0.10.1
 - 收尾：删除 `android/upload-keystore.jks`、`android/key.properties`，保持 main 干净。
+
+### v0.10.2（✅ 双端 CI 构建并发布，小版本：0.10.1 → c 位 +1，Android 构建迁移到 GitHub Actions）
+- **版本**：`pubspec.yaml version: 0.10.2+44`；`settings_screen.dart` 角标 `v0.10.2`。
+- **改动**：
+  - 新增 `.github/workflows/build-android.yml`：推送 `v<版本号>` tag 触发，从 Secrets 解码签名，
+    构建后断言「仅 v2 签名」，自动上传 APK 到同 tag Release；
+  - 移除 `android/gradle.properties` 中硬编码的沙箱代理 `127.0.0.1:18080`（曾导致 CI `Connection refused`）；
+    `scripts/build-release.sh` 改为代理端口可达时才临时注入；
+  - `AGENTS.md` 的签名保管与发布流程同步改为「Secrets / CI」。
+- **CI 结果**：`build-android` run `48512419816` 成功（22m32s）；`build-windows` run `48518969449` 成功（4m0s）。
+- **签名校验**：`v1=false`、`v2=true`、`v3=false`；证书 SHA-256 `ed7379e8…bf933`；无 `META-INF/*.RSA`。
+- **产物**：`app-0.10.2.apk`（72MB）+ `stdeel-setup-0.10.2.exe`（20MB），同 tag `v0.10.2`（Pre-Release）。
+  - 链接：https://github.com/IFFCheckPass/STDeel/releases/tag/v0.10.2
