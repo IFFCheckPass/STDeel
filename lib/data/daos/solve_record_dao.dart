@@ -1,6 +1,8 @@
 /// 解题记录 DAO - 思谛 STDeel
 library;
 
+import 'dart:convert';
+
 import 'package:drift/drift.dart';
 
 import '../database.dart';
@@ -48,17 +50,43 @@ class SolveRecordDao extends DatabaseAccessor<AppDatabase>
             ..orderBy([(t) => OrderingTerm.desc(t.createdAt)]))
           .get();
 
-  /// 更新单条记录的反馈（同时标记为未同步，并记录最近动作类型用于四色标记）
-  Future<int> updateFeedback(int id, String feedback) =>
-      (update(solveRecords)..where((t) => t.id.equals(id)))
-          .write(SolveRecordsCompanion(
-        userFeedback: Value(feedback),
-        actionType: Value(feedback),
-        synced: const Value(false),
-      ));
+  /// 更新单条记录的反馈（同时标记为未同步，并记录最近动作类型用于四色标记）。
+  ///
+  /// 返回**变更前**的 `userFeedback`（记录不存在时返回 null），供调用方
+  /// 按「原状态 → 新状态」迁移知识点计数（知识点反映最终状态，见
+  /// [KnowledgeDao.applyFeedbackTransition]）。旧实现只返回影响行数，
+  /// 调用方无法得知原状态，导致重复打点会重复累加知识点。
+  Future<String?> updateFeedback(int id, String feedback) async {
+    final before = await getById(id);
+    if (before == null) return null;
+    await (update(solveRecords)..where((t) => t.id.equals(id)))
+        .write(SolveRecordsCompanion(
+      userFeedback: Value(feedback),
+      actionType: Value(feedback),
+      synced: const Value(false),
+    ));
+    return before.userFeedback;
+  }
 
-  /// 按 id 覆盖答案/解答/模型等字段（重答/疑问场景），同时标记为未同步
-  Future<int> overwriteAnswer({
+  /// 取记录的知识点（JSON 数组字符串 → 列表），用于知识点统计迁移。
+  static List<String> decodeKnowledgePoints(String raw) {
+    try {
+      final v = jsonDecode(raw);
+      if (v is List) return v.map((e) => e.toString()).toList();
+    } catch (_) {}
+    return const [];
+  }
+
+  /// 按 id 覆盖答案/解答/模型等字段（重答/疑问场景），同时标记为未同步。
+  ///
+  /// 状态口径（用户确认）：重答/疑问意味着"AI 答的有问题、需要复核"，
+  /// 因此把 `userFeedback` 置为 `none`（题目退出错题本），`actionType` 记为
+  /// `retry`/`detail` 用于四色标记。
+  ///
+  /// 返回变更前的 `(userFeedback, knowledgePoints)`，供调用方**回退知识点统计**
+  /// ——旧实现只覆盖题目状态而不回退知识点，会造成"题目已不是错题，
+  /// 但知识点仍记着错 1 次"的口径不一致。
+  Future<({String feedback, List<String> knowledgePoints})?> overwriteAnswer({
     required int id,
     required String answer,
     required String solution,
@@ -68,23 +96,30 @@ class SolveRecordDao extends DatabaseAccessor<AppDatabase>
     String? knowledgePoints,
     String actionType = 'retry',
     String? subject,
-  }) =>
-      (update(solveRecords)..where((t) => t.id.equals(id))).write(
-        SolveRecordsCompanion(
-          answer: Value(answer),
-          solution: Value(solution),
-          aiModel: Value(aiModel),
-          latencyMs: Value(latencyMs),
-          tokensUsed: Value(tokensUsed),
-          knowledgePoints:
-              knowledgePoints == null ? const Value.absent() : Value(knowledgePoints),
-          subject: subject == null ? const Value.absent() : Value(subject),
-          matched: const Value(false),
-          userFeedback: const Value('none'),
-          actionType: Value(actionType),
-          synced: const Value(false),
-        ),
-      );
+  }) async {
+    final before = await getById(id);
+    await (update(solveRecords)..where((t) => t.id.equals(id))).write(
+      SolveRecordsCompanion(
+        answer: Value(answer),
+        solution: Value(solution),
+        aiModel: Value(aiModel),
+        latencyMs: Value(latencyMs),
+        tokensUsed: Value(tokensUsed),
+        knowledgePoints:
+            knowledgePoints == null ? const Value.absent() : Value(knowledgePoints),
+        subject: subject == null ? const Value.absent() : Value(subject),
+        matched: const Value(false),
+        userFeedback: const Value('none'),
+        actionType: Value(actionType),
+        synced: const Value(false),
+      ),
+    );
+    if (before == null) return null;
+    return (
+      feedback: before.userFeedback,
+      knowledgePoints: decodeKnowledgePoints(before.knowledgePoints),
+    );
+  }
 
   /// 取尚未同步至后端的记录
   Future<List<SolveRecordEntity>> getUnsynced() =>
@@ -106,14 +141,24 @@ class SolveRecordDao extends DatabaseAccessor<AppDatabase>
 
   /// 按「题干 + 解题时间」查找（同步 v2 防重复：后端清库后旧 remoteId 失效时，
   /// 用内容键兜底命中同一条本地记录，避免重复插入）
+  ///
+  /// 时间匹配必须带容差：后端 `created_at` 以 ISO8601 字符串往返，微秒精度会丢失，
+  /// 严格 `equals` 会导致防重失效 → 下行时重复插入同一题。
+  /// 容差取 ±2 秒（覆盖 ISO8601 往返的精度损失与秒级截断），**不改变**
+  /// `content_key` 的计算口径（后端契约不变）。
   Future<SolveRecordEntity?> findByQuestionAndTime(
     String questionText,
-    DateTime createdAt,
-  ) =>
+    DateTime createdAt, {
+    Duration tolerance = const Duration(seconds: 2),
+  }) =>
       (select(solveRecords)
             ..where((t) =>
                 t.questionText.equals(questionText) &
-                t.createdAt.equals(createdAt))
+                t.createdAt.isBetweenValues(
+                  createdAt.subtract(tolerance),
+                  createdAt.add(tolerance),
+                ))
+            ..orderBy([(t) => OrderingTerm.asc(t.createdAt)])
             ..limit(1))
           .getSingleOrNull();
 
@@ -194,14 +239,22 @@ class SolveRecordDao extends DatabaseAccessor<AppDatabase>
           .get();
 
   /// 备份导入的去重：同一题干 + 同一创建时间（±1 秒内）视为已存在，避免重复导入。
+  ///
+  /// 注意：必须在 SQL 层按时间窗口过滤后再判断，不能先 `limit(N)` 再内存比较——
+  /// 旧实现 `limit(50)` 在同题干超过 50 条时会漏判，导致重复导入产生重复记录。
   Future<bool> existsBySourceKey(String questionText, int createdAtEpochMs) async {
+    if (createdAtEpochMs <= 0) return false; // 无有效时间戳：不做去重判定
     final target = DateTime.fromMillisecondsSinceEpoch(createdAtEpochMs);
     final recs = await (select(solveRecords)
-          ..where((t) => t.questionText.equals(questionText))
-          ..limit(50))
+          ..where((t) =>
+              t.questionText.equals(questionText) &
+              t.createdAt.isBetweenValues(
+                target.subtract(const Duration(seconds: 1)),
+                target.add(const Duration(seconds: 1)),
+              ))
+          ..limit(1))
         .get();
-    return recs
-        .any((r) => r.createdAt.difference(target).inSeconds.abs() < 1);
+    return recs.isNotEmpty;
   }
 
   /// 从备份还原一条解题记录（保留全部字段；synced 按备份原值）。

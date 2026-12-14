@@ -66,11 +66,44 @@ class AnswerLibraryDao extends DatabaseAccessor<AppDatabase>
         ),
       );
 
-  /// 拉取后端答案库后整体替换（简化实现：删表后批量插入）
-  Future<void> replaceAll(List<AnswerLibraryCompanion> entries) async {
+  /// 合并后端下发的答案库条目（**绝不删表重建**）。
+  ///
+  /// 数据完整性（T0）：旧实现 `replaceAll` 先 `delete(answerLibrary)` 再批量插入，
+  /// 一旦插入中途失败（或后续启用下行同步），本地答案库会**全量丢失**，
+  /// 且用户导入的卷次归属（paperId/questionNo）无法从后端恢复。
+  ///
+  /// 现改为**只增不删**：按 questionHash 幂等 upsert，已存在则更新答案字段，
+  /// 不存在则插入。本地已有的条目（含无题干条目、卷次归属）一律保留。
+  /// 真正需要下线的服务端条目由调用方按 remoteId 显式删除，不做隐式清空。
+  Future<int> mergeAll(List<AnswerLibraryCompanion> entries) async {
+    if (entries.isEmpty) return 0;
+    var affected = 0;
     await transaction(() async {
-      await delete(answerLibrary).go();
-      await batch((b) => b.insertAll(answerLibrary, entries));
+      for (final e in entries) {
+        final hash = e.questionHash.value;
+        final existing = hash.isEmpty
+            ? null
+            : await (select(answerLibrary)
+                    ..where((t) => t.questionHash.equals(hash))
+                    ..limit(1))
+                .getSingleOrNull();
+        if (existing == null) {
+          await into(answerLibrary).insert(e);
+        } else {
+          // 仅更新后端权威字段；保留本地卷次归属（paperId/questionNo）不被覆盖。
+          await (update(answerLibrary)..where((t) => t.id.equals(existing.id)))
+              .write(AnswerLibraryCompanion(
+            questionText: e.questionText,
+            answer: e.answer,
+            solution: e.solution,
+            knowledgePoints: e.knowledgePoints,
+            subject: e.subject,
+            source: e.source,
+          ));
+        }
+        affected++;
+      }
     });
+    return affected;
   }
 }

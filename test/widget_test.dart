@@ -182,4 +182,46 @@ void main() {
     expect(clientRefFor(deviceId: 'dev-1', localId: 18), 'dev-1:18');
     expect(normalizeQuestionText('a\t b\n c'), 'a b c');
   });
+
+  // ---- 本轮修复回归：LaTeX 命令清单口径统一（穷尽覆盖）----
+  group('LaTeX 命令清单口径统一', () {
+    test('渲染端支持的结构命令必须在唯一清单内（避免裸公式漏判）', () {
+      // 这些命令渲染端均已实现，旧识别白名单缺失导致裸公式原样显示。
+      const mustBeRecognized = [
+        'binom', 'dbinom', 'tbinom', 'href', 'cancel', 'mathbb', 'mathcal',
+        'mathscr', 'cases', 'pmatrix', 'array', 'tabular', 'overset',
+        'underset', 'stackrel', 'xrightarrow', 'xleftarrow', 'pmod', 'bmod',
+        'underbrace', 'overbrace', 'mathfrak', 'operatorname', 'substack',
+        'boxed', 'phantom', 'hline', 'gcd', 'lim', 'sum', 'prod', 'int',
+      ];
+      for (final name in mustBeRecognized) {
+        expect(
+          kLatexCommandNames.contains(name),
+          isTrue,
+          reason: '命令 $name 未纳入唯一清单 kLatexCommandNames',
+        );
+      }
+    });
+
+    test('清单无重复元素（analyze 会报 equal_elements_in_const_set）', () {
+      final list = kLatexCommandNames.toList();
+      expect(list.length, kLatexCommandNames.length);
+      expect(list.toSet().length, kLatexCommandNames.length);
+    });
+
+    test('裸公式（无美元定界）必须被识别并渲染', () {
+      // 旧实现 _looksLikeLatex 白名单缺 binom，裸公式会原样显示。
+      expect(latexToUnicode(r'\binom{5}{2}'), 'C(5,2)');
+      expect(latexToUnicode(r'\mathbb{R}'), 'ℝ');
+      // 被 JSON 吞掉反斜杠的残留形式仍需抢救（老数据兼容）
+      expect(latexToUnicode('2sqrt2'), '2√(2)');
+      expect(latexToUnicode('frac32'), '3/2');
+    });
+
+    test('普通英文/中文文本不被误判为 LaTeX', () {
+      expect(latexToUnicode('圆的标准方程'), '圆的标准方程');
+      expect(latexToUnicode('information and index'), 'information and index');
+      expect(latexToUnicode('sin 函数'), 'sin 函数');
+    });
+  });
 }

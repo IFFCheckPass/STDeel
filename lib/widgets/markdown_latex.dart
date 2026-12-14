@@ -17,6 +17,8 @@ library;
 
 import 'package:flutter/material.dart';
 
+import '../utils/latex_commands.dart';
+
 /// Markdown + LaTeX 混合文本（可选中）
 class MarkdownLatex extends StatelessWidget {
   const MarkdownLatex({
@@ -387,25 +389,25 @@ List<InlineSpan> _markdownSpans(String text, TextStyle base) {
 // ======================= LaTeX → Unicode =======================
 
 /// 是否含明确 LaTeX 命令（用于识别"裸公式"，避免误伤普通文本）
+///
+/// **口径统一（重要）**：命令清单**只以 [kLatexCommandNames] 为唯一来源**，
+/// 不再维护第二份手写白名单——旧实现两份清单不一致（渲染端支持 `binom`/`href`/
+/// `mathbb`/`cases` 等，识别白名单却缺项），导致"裸公式"漏判、
+/// 公式原样显示成 `\binom{n}{k}`。
+///
+/// 判据：出现 `\` + 已知命令名，或出现被 JSON 吞掉反斜杠后的残留命令名
+/// （`sqrt2` / `frac32` / `mathbf e` 等，历史记录与异常模型输出常见）。
 bool _looksLikeLatex(String s) {
+  // 1) 标准形式：`\命令名`（命令名必须在唯一清单内，避免误伤普通文本）
+  final cmd = RegExp(r'\\([A-Za-z]+)').allMatches(s);
+  for (final m in cmd) {
+    if (kLatexCommandNames.contains(m.group(1))) return true;
+  }
+  // 2) 被 JSON 吞掉反斜杠后残留的命令名（历史记录/异常模型输出）
   return RegExp(
-    r'\\(frac|dfrac|tfrac|cfrac|sqrt|times|cdot|div|pm|mp|le|leq|ge|geq|'
-    r'ne|neq|approx|equiv|infty|alpha|beta|gamma|delta|theta|lambda|mu|pi|'
-    r'sigma|omega|sum|prod|int|lim|log|ln|sin|cos|tan|left|right|angle|'
-    r'triangle|because|therefore|in|notin|subset|supset|cup|cap|to|'
-    r'rightarrow|Rightarrow|leftarrow|leftrightarrow|mapsto|overline|'
-    r'underline|vec|text|mathrm|mathbf|mathit|mathbb|mathcal|mathscr|'
-    r'overrightarrow|overleftarrow|overleftrightarrow|hat|bar|tilde|dot|'
-    r'ddot|boldsymbol|operatorname|boxed|begin|end|displaystyle|phantom|'
-    r'hspace|tag|not|limits|stackrel|overset|underset|substack|color|'
-    r'textcolor|ldots|cdots|dots|vdots|ddots|mid|neg|lnot|land|wedge|lor|'
-    r'vee|implies|iff|ni|aleph|hbar|ell|partial|nabla|circ|perp|parallel)',
-  ).hasMatch(s) ||
-      // 被 JSON 吞掉反斜杠后残留的命令名（历史记录/异常模型输出）
-      RegExp(
-        r'(^|[^A-Za-z\\])(sqrt[0-9A-Za-z]|frac[0-9]|'
-        r'mathbf|boldsymbol|mathrm|mathit|mathsf|mathtt|textbf|textit)',
-      ).hasMatch(s);
+    r'(^|[^A-Za-z\\])(sqrt[0-9A-Za-z]|frac[0-9]|'
+    r'mathbf|boldsymbol|mathrm|mathit|mathsf|mathtt|textbf|textit)',
+  ).hasMatch(s);
 }
 
 /// LaTeX 片段 → Unicode 可读文本（公开以便单元测试）。

@@ -20,6 +20,7 @@ import '../data/database.dart';
 import '../models/solve_result.dart';
 import '../utils/sync_keys.dart';
 import 'backend_api.dart';
+import 'fault_log_service.dart';
 
 /// 一次手动同步的结果统计，用于设置页展示。
 ///
@@ -33,6 +34,7 @@ class SyncResult {
     this.inserted = 0,
     this.updated = 0,
     this.duplicated = 0,
+    this.legacyUploaded = 0,
     this.deleted = 0,
   });
 
@@ -50,6 +52,10 @@ class SyncResult {
   final int updated;
   final int duplicated;
 
+  /// 旧后端逐条兜底上传成功的条数。
+  /// 形态 B 响应不带 inserted/updated/duplicated，无法细分，单独统计以免口径失真。
+  final int legacyUploaded;
+
   /// 下行时按服务端 deleted 列表删除的本地记录数
   final int deleted;
 
@@ -57,10 +63,20 @@ class SyncResult {
   int get totalUploaded => uploaded + uploadFailed;
 
   @override
-  String toString() =>
-      '上传成功 ${uploaded} 条（新建 $inserted、更新 $updated、重复 $duplicated）'
-      '${uploadFailed > 0 ? '，失败 $uploadFailed 条' : ''}'
-      '，回写 $pulled 条${deleted > 0 ? '（删除 $deleted 条）' : ''}';
+  String toString() {
+    final buf = StringBuffer('上传成功 $uploaded 条');
+    if (legacyUploaded > 0) {
+      // 兜底路径无法区分新建/更新/重复，如实说明，不混入细分统计。
+      buf.write('（其中 $legacyUploaded 条走旧接口兜底，未细分）');
+    }
+    if (inserted > 0 || updated > 0 || duplicated > 0) {
+      buf.write('（新建 $inserted、更新 $updated、重复 $duplicated）');
+    }
+    if (uploadFailed > 0) buf.write('，失败 $uploadFailed 条');
+    buf.write('，回写 $pulled 条');
+    if (deleted > 0) buf.write('（删除 $deleted 条）');
+    return buf.toString();
+  }
 }
 
 class SyncService {
@@ -128,8 +144,16 @@ class SyncService {
           }
         }
       }
-    } catch (_) {
-      // 静默失败：离线时 drift 已有记录，下次手动同步可补
+    } catch (e) {
+      // 不得静默：本地记录已落库不会丢，但云端缺失必须让用户可见。
+      // 记录故障日志（可在设置页「故障记录」查看），下次手动同步可补传。
+      FaultLogService.instance.record(
+        source: '后端同步 · 解题上传',
+        code: '上传',
+        summary: '解题记录上传失败，已保留本地待手动同步补传',
+        detail: '异常：$e\n本次解题共 ${result.questions.length} 题，'
+            '本地已落库；联网后可在设置页手动同步补传。',
+      );
     }
   }
 
@@ -146,8 +170,15 @@ class SyncService {
       await _api.updateFeedback(remoteId, feedback);
       // PATCH 成功即视为该条记录已同步，避免无谓整条重传。
       await _db.solveRecordDao.markSynced(recordId);
-    } catch (_) {
-      // 静默
+    } catch (e) {
+      // 不得静默：反馈已写本地，但云端未更新，必须让用户可见。
+      FaultLogService.instance.record(
+        source: '后端同步 · 反馈',
+        code: '反馈',
+        summary: '题目状态同步失败，本地已保存，云端待手动同步补传',
+        detail: '异常：$e\n记录 id=$recordId，反馈=$feedback。'
+            '手动同步会通过全量上行把最新状态带回云端。',
+      );
     }
   }
 
@@ -176,8 +207,14 @@ class SyncService {
           'knowledge_points': knowledgePoints,
           'subject': subject,
         });
-      } catch (_) {
-        // 静默
+      } catch (e) {
+        // 不得静默：答案库条目已写本地，但云端缺失。
+        FaultLogService.instance.record(
+          source: '后端同步 · 答案库',
+          code: '上传',
+          summary: '标准答案上传失败，本地已保存，云端待重新上传',
+          detail: '异常：$e\n题干哈希=$questionHash。',
+        );
       }
     }
     await _db.answerLibraryDao.insert(
@@ -195,30 +232,40 @@ class SyncService {
     );
   }
 
-  /// 应用启动时拉取最新标准答案库更新本地 drift
+  /// 拉取后端答案库更新本地缓存。
+  ///
+  /// **当前未实现，且不在同步链路中调用**（`syncAll` 不含答案库下行）。
+  /// 后端契约（docs/backend_requirements.md）尚未提供 `GET /answer-library`，
+  /// 因此答案库目前**仅上行、仅本地**：重装后需重新导入答案册。
+  /// 待后端补齐接口后，须用 [AnswerLibraryDao.mergeAll] 做增量合并，
+  /// **严禁**使用删表重建（旧 `replaceAll` 已移除），以免丢失本地卷次归属。
   Future<void> pullAnswerLibrary() async {
-    try {
-      // 复用 fetchKnowledgeMastery 同样的鉴权路径
-      // 后端建议提供 /api/v1/answer-library GET；这里若未实现则空回
-      // 忽略错误：保留本地缓存
-    } catch (_) {
-      // 静默
-    }
+    // 保持空实现：未接入后端接口，不得臆造请求。
   }
 
-  /// 拉取知识点掌握度 → upsert 进本地 drift
+  /// 拉取知识点掌握度 → 写入本地 drift
+  ///
+  /// 口径：知识点反映**最终状态**，因此后端下发的计数必须用**绝对值覆盖**
+  /// （[KnowledgeDao.importAbsolute]），不能用增量 `upsert` 累加——
+  /// 否则每次同步都会在本地已有计数上再累加一次，统计持续虚高。
   Future<void> pullKnowledgeMastery() async {
     try {
       final rows = await _api.fetchKnowledgeMastery();
       for (final row in rows) {
-        await _db.knowledgeDao.upsert(
+        await _db.knowledgeDao.importAbsolute(
           knowledgePoint: row['knowledge_point'].toString(),
-          deltaCorrect: (row['correct_count'] as num?)?.toInt() ?? 0,
-          deltaWrong: (row['wrong_count'] as num?)?.toInt() ?? 0,
+          subject: (row['subject'] ?? '未分类').toString(),
+          correctCount: (row['correct_count'] as num?)?.toInt() ?? 0,
+          wrongCount: (row['wrong_count'] as num?)?.toInt() ?? 0,
         );
       }
-    } catch (_) {
-      // 静默
+    } catch (e) {
+      FaultLogService.instance.record(
+        source: '后端同步 · 知识点',
+        code: '拉取',
+        summary: '知识点掌握度拉取失败，保留本地统计',
+        detail: '异常：$e',
+      );
     }
   }
 
@@ -226,7 +273,13 @@ class SyncService {
   Future<List<Map<String, dynamic>>> pullWeakKnowledge() async {
     try {
       return await _api.fetchWeakKnowledge();
-    } catch (_) {
+    } catch (e) {
+      FaultLogService.instance.record(
+        source: '后端同步 · 薄弱点',
+        code: '拉取',
+        summary: '薄弱知识点拉取失败，返回空列表',
+        detail: '异常：$e',
+      );
       return const [];
     }
   }
@@ -246,13 +299,26 @@ class SyncService {
         int inserted,
         int updated,
         int duplicated,
+        int legacyUploaded,
       })> pushAllRecords() async {
     final all = await _db.solveRecordDao.getAll();
     if (all.isEmpty) {
-      return (uploaded: 0, failed: 0, inserted: 0, updated: 0, duplicated: 0);
+      return (
+        uploaded: 0,
+        failed: 0,
+        inserted: 0,
+        updated: 0,
+        duplicated: 0,
+        legacyUploaded: 0,
+      );
     }
     final deviceId = await _api.getDeviceId();
-    var uploaded = 0, failed = 0, inserted = 0, updated = 0, duplicated = 0;
+    var uploaded = 0,
+        failed = 0,
+        inserted = 0,
+        updated = 0,
+        duplicated = 0,
+        legacyUploaded = 0;
 
     for (var start = 0; start < all.length; start += _pushBatchSize) {
       final end = start + _pushBatchSize <= all.length
@@ -310,6 +376,9 @@ class SyncService {
       }
 
       // 旧后端兜底：逐条形态 B 全量上传（慢，但保证可用）
+      // 形态 B 的响应只带 id、不带 inserted/updated/duplicated 状态，
+      // 因此无法区分新建/更新/重复——单独计入 legacyUploaded，
+      // 绝不混入 inserted/updated/duplicated 造成统计口径失真。
       for (final r in slice) {
         try {
           final ids = await _api.uploadSolveRecord(_recordFields(r));
@@ -321,7 +390,7 @@ class SyncService {
           await _db.solveRecordDao.setRemoteId(r.id, ids.first);
           await _db.solveRecordDao.markSynced(r.id);
           uploaded++;
-          updated++;
+          legacyUploaded++;
         } catch (_) {
           failed++;
           await _db.solveRecordDao.markUnsynced(r.id);
@@ -335,6 +404,7 @@ class SyncService {
       inserted: inserted,
       updated: updated,
       duplicated: duplicated,
+      legacyUploaded: legacyUploaded,
     );
   }
 
@@ -561,6 +631,7 @@ class SyncService {
       inserted: push.inserted,
       updated: push.updated,
       duplicated: push.duplicated,
+      legacyUploaded: push.legacyUploaded,
       pulled: pull.applied,
       deleted: pull.deleted,
     );

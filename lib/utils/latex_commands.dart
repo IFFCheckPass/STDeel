@@ -26,6 +26,13 @@ const Set<String> kLatexCommandNames = {
   'hphantom', 'vphantom', 'rule', 'color', 'textcolor', 'definecolor',
   'displaystyle', 'textstyle', 'scriptstyle', 'scriptscriptstyle', 'limits',
   'nolimits', 'nonumber', 'notag', 'quad', 'qquad',
+  // 渲染端实际支持、但旧清单遗漏的命令（口径统一后补齐，避免裸公式漏判）
+  'binom', 'dbinom', 'tbinom', 'href', 'cancel', 'mathop', 'mathbin',
+  'mathrel', 'underbar', 'overbrace', 'underbrace', 'xrightarrow',
+  'xleftarrow', 'cases', 'matrix', 'pmatrix', 'bmatrix', 'vmatrix',
+  'Vmatrix', 'array', 'tabular', 'align', 'aligned', 'gather', 'split',
+  'item', 'mod', 'pmod', 'bmod', 'lcm', 'deg', 'dim',
+  'ker', 'hom', 'Pr', 'sup', 'inf', 'argmax', 'argmin',
 
   // 关系 / 逻辑 / 箭头
   'times', 'cdot', 'div', 'pm', 'mp', 'le', 'leq', 'ge', 'geq', 'ne',

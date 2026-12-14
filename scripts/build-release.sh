@@ -206,6 +206,38 @@ flutter build apk --release
 cp build/app/outputs/flutter-apk/app-release.apk "$APP_NAME"
 echo "==> 产物: $APP_NAME"
 
+# ---------- 6.5 签名强制校验（AGENTS.md「APK 签名方案强制规则」） ----------
+# 必须为「仅 v2」且证书 CN=STDeel。不校验直接发布 = 历史踩过的荣耀 30 安装失败。
+# 校验不通过一律终止，绝不带病发布。
+APKSIGNER="$(ls "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1 || true)"
+if [ -z "$APKSIGNER" ]; then
+  echo "!! 未找到 apksigner，无法校验签名方案，终止发布（防止带病发布）"
+  exit 1
+fi
+echo "==> 校验签名方案（必须仅 v2）"
+VERIFY_OUT="$("$APKSIGNER" verify --print-certs "$APP_NAME" 2>&1 || true)"
+if ! echo "$VERIFY_OUT" | grep -q "Verified using v2 scheme (APK Signature Scheme v2): true"; then
+  echo "!! v2 签名缺失或未通过，终止发布"
+  echo "$VERIFY_OUT"
+  exit 1
+fi
+if echo "$VERIFY_OUT" | grep -q "Verified using v1 scheme (JAR signing): true"; then
+  echo "!! 产物含 v1 签名（违反仅 v2 规则），终止发布"
+  echo "$VERIFY_OUT"
+  exit 1
+fi
+if echo "$VERIFY_OUT" | grep -q "Verified using v3 scheme (APK Signature Scheme v3): true"; then
+  echo "!! 产物含 v3 签名（违反仅 v2 规则），终止发布"
+  echo "$VERIFY_OUT"
+  exit 1
+fi
+if ! echo "$VERIFY_OUT" | grep -q "CN=STDeel"; then
+  echo "!! 证书不是 CN=STDeel，终止发布"
+  echo "$VERIFY_OUT"
+  exit 1
+fi
+echo "  -> 签名校验通过：仅 v2 + CN=STDeel"
+
 # ---------- 7. 发布 ----------
 # 0.5.1 < 1.0.0 -> Pre-Release；1.0+(a.b.0) -> Release；1.0+(a.b.c,c!=0) -> Pre-Release
 PRE=""
@@ -219,8 +251,18 @@ else
 fi
 REPO_ARG=""
 if [ -n "$REPO" ]; then REPO_ARG="--repo $REPO"; fi
-gh release create "v$VERSION" $PRE $REPO_ARG "$APP_NAME" 2>&1 || \
-  gh release create "v$VERSION" $PRE $REPO_ARG "$APP_NAME" 2>&1 || echo "!! 发布失败（可能已存在）"
+# 发布失败必须显式失败退出（旧实现只 echo 提示，脚本仍以 0 退出 → 误报"发布成功"）。
+# 幂等处理：tag 已存在时改用 upload 覆盖同名资产。
+if ! gh release create "v$VERSION" $PRE $REPO_ARG "$APP_NAME" 2>/tmp/release-err.log; then
+  if grep -qi "already exists" /tmp/release-err.log; then
+    echo "==> Release v$VERSION 已存在，改为覆盖上传资产"
+    gh release upload "v$VERSION" "$APP_NAME" --clobber $REPO_ARG \
+      || { echo "!! 资产上传失败：$(cat /tmp/release-err.log)"; exit 1; }
+  else
+    echo "!! 发布失败：$(cat /tmp/release-err.log)"
+    exit 1
+  fi
+fi
 
 # ---------- 8. 清理签名与临时文件，保持 main 干净 ----------
 rm -f android/upload-keystore.jks android/key.properties

@@ -313,16 +313,12 @@ class SolveProvider extends ChangeNotifier {
     required List<String> knowledgePoints,
     String subject = '未分类',
   }) async {
-    await _db.solveRecordDao.updateFeedback(questionId, 'correct');
-    for (final kp in knowledgePoints) {
-      await _db.knowledgeDao.upsert(
-        knowledgePoint: kp,
-        subject: subject,
-        deltaCorrect: 1,
-      );
-    }
-    await _sync.uploadFeedback(questionId, 'correct');
-    notifyListeners();
+    await _applyFeedback(
+      questionId: questionId,
+      feedback: 'correct',
+      knowledgePoints: knowledgePoints,
+      subject: subject,
+    );
   }
 
   /// "部分错误"按钮：大题含多个小题时，部分小题答错。
@@ -332,17 +328,12 @@ class SolveProvider extends ChangeNotifier {
     required List<String> knowledgePoints,
     String subject = '未分类',
   }) async {
-    await _db.solveRecordDao.updateFeedback(questionId, 'partial');
-    for (final kp in knowledgePoints) {
-      await _db.knowledgeDao.upsert(
-        knowledgePoint: kp,
-        subject: subject,
-        deltaCorrect: 1,
-        deltaWrong: 1,
-      );
-    }
-    await _sync.uploadFeedback(questionId, 'partial');
-    notifyListeners();
+    await _applyFeedback(
+      questionId: questionId,
+      feedback: 'partial',
+      knowledgePoints: knowledgePoints,
+      subject: subject,
+    );
   }
 
   /// "错误"按钮
@@ -351,15 +342,36 @@ class SolveProvider extends ChangeNotifier {
     required List<String> knowledgePoints,
     String subject = '未分类',
   }) async {
-    await _db.solveRecordDao.updateFeedback(questionId, 'wrong');
-    for (final kp in knowledgePoints) {
-      await _db.knowledgeDao.upsert(
-        knowledgePoint: kp,
+    await _applyFeedback(
+      questionId: questionId,
+      feedback: 'wrong',
+      knowledgePoints: knowledgePoints,
+      subject: subject,
+    );
+  }
+
+  /// 反馈打点统一入口（**唯一口径**，勿在别处重复实现）。
+  ///
+  /// 知识点反映**最终状态**：先按原状态撤销、再按新状态累加，
+  /// 因此同状态重复打点不会重复计数，错误→正确也不会"既对又错"。
+  Future<void> _applyFeedback({
+    required int questionId,
+    required String feedback,
+    required List<String> knowledgePoints,
+    String subject = '未分类',
+  }) async {
+    final oldFeedback =
+        await _db.solveRecordDao.updateFeedback(questionId, feedback);
+    if (oldFeedback != null) {
+      await _db.knowledgeDao.applyFeedbackTransition(
+        oldFeedback: oldFeedback,
+        newFeedback: feedback,
+        oldKnowledgePoints: knowledgePoints,
+        newKnowledgePoints: knowledgePoints,
         subject: subject,
-        deltaWrong: 1,
       );
     }
-    await _sync.uploadFeedback(questionId, 'wrong');
+    await _sync.uploadFeedback(questionId, feedback);
     notifyListeners();
   }
 
@@ -483,7 +495,7 @@ class SolveProvider extends ChangeNotifier {
     required String actionType,
   }) async {
     if (dbId > 0) {
-      await _db.solveRecordDao.overwriteAnswer(
+      final before = await _db.solveRecordDao.overwriteAnswer(
         id: dbId,
         answer: q.answer,
         solution: q.solution,
@@ -494,6 +506,18 @@ class SolveProvider extends ChangeNotifier {
         actionType: actionType,
         subject: q.subject,
       );
+      // 重答/疑问把题目状态置为 none（AI 答的有问题、需复核），
+      // 知识点必须同步回退，否则会出现"题目已退出错题本、
+      // 但知识点仍记着错 1 次"的口径不一致。
+      if (before != null && before.feedback != 'none') {
+        await _db.knowledgeDao.applyFeedbackTransition(
+          oldFeedback: before.feedback,
+          newFeedback: 'none',
+          oldKnowledgePoints: before.knowledgePoints,
+          newKnowledgePoints: const [],
+          subject: q.subject,
+        );
+      }
       q.id = dbId;
     } else {
       final newId = await _db.solveRecordDao.insert(
