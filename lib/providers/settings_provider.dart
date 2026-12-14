@@ -157,20 +157,32 @@ class SettingsProvider extends ChangeNotifier {
   }
 
   /// 腐损原始 JSON 留底（不覆盖已有留底，保留最早一份）
+  ///
+  /// 留底是 T0 规则要求的"最后一道找回手段"：留底或故障日志任一写入失败，
+  /// 都必须让用户可见（写 FaultLog + 记录到内存兜底），不得整体静默。
   Future<void> _snapshotCorrupt(String raw, String reason) async {
+    // 故障日志先写（内存 + 持久化），确保即使留底失败用户也能在设置页看到。
+    FaultLogService.instance.record(
+      source: '数据完整性核查',
+      code: '配置',
+      summary: '模型配置 JSON 无法识别，已留底待找回',
+      detail: '原因：$reason\n原始内容前 500 字符：\n'
+          '${raw.length > 500 ? '${raw.substring(0, 500)}…' : raw}',
+    );
     try {
       final existing = await _api.getPrefsString(AppConfig.keyAiCombosCorrupt);
       if (existing == null || existing.isEmpty) {
         await _api.setPrefsString(AppConfig.keyAiCombosCorrupt, raw);
       }
+    } catch (e) {
+      // 留底本身失败：必须显式上报，绝不静默（否则原始配置无法找回）。
       FaultLogService.instance.record(
         source: '数据完整性核查',
-        code: '配置',
-        summary: '模型配置 JSON 无法识别，已留底待找回',
-        detail: '原因：$reason\n原始内容前 500 字符：\n'
-            '${raw.length > 500 ? '${raw.substring(0, 500)}…' : raw}',
+        code: '留底失败',
+        summary: '模型配置留底写入失败，原始配置可能无法找回',
+        detail: '异常：$e\n原因：$reason\n请立即导出备份或联系开发者处理。',
       );
-    } catch (_) {}
+    }
   }
 
   /// 迁移旧版扁平组合（AiCombo）为「单模型供应商」
@@ -204,14 +216,25 @@ class SettingsProvider extends ChangeNotifier {
   }
 
   Future<void> _persist() async {
-    // 数据完整性防呆：覆盖写之前，把当前已持久化的原始 JSON 留底一份，
+    // 数据完整性防呆（T0）：覆盖写之前必须把当前已持久化的原始 JSON 留底，
     // 任何误覆盖（导入异常/默认模板覆盖）都可从 prev 找回。
+    // 留底失败**必须中止写入并上报**——旧实现仅注释"不阻塞写入"就继续覆盖，
+    // 会让 prev 停留在更旧的值，误覆盖后无法找回最近一份配置。
     try {
       final current = await _api.getAiCombosJson();
       if (current != null && current.isNotEmpty) {
         await _api.setPrefsString(AppConfig.keyAiCombosPrev, current);
       }
-    } catch (_) {/* 留底失败不阻塞写入 */}
+    } catch (e) {
+      FaultLogService.instance.record(
+        source: '数据完整性核查',
+        code: '留底失败',
+        summary: '保存模型配置失败：上一份配置留底未成功，已中止覆盖',
+        detail: '异常：$e\n为避免丢失可回溯的上一份配置，本次保存已中止。'
+            '请重试；若持续失败请先导出备份。',
+      );
+      rethrow; // 中止覆盖，让 UI 明确提示保存失败
+    }
     await _api.setAiCombosJson(
       jsonEncode(_providers.map((p) => p.toJson()).toList()),
     );

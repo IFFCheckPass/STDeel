@@ -547,25 +547,28 @@ class _HistoryCardState extends State<_HistoryCard> {
     widget.onChanged();
   }
 
-  /// 就地更新反馈（写 drift + 累计知识点 + 异步同步后端）
+  /// 就地更新反馈（写 drift + 迁移知识点 + 异步同步后端）
+  ///
+  /// 知识点反映**最终状态**：统一走 [KnowledgeDao.applyFeedbackTransition]，
+  /// 先撤销原状态再累加新状态，避免与答案页口径不一致或重复计数。
   Future<void> _markFeedback(String feedback) async {
     final r = widget.record;
     final db = context.read<AppDatabase>();
     final sync = context.read<SyncService>();
-    await db.solveRecordDao.updateFeedback(r.id, feedback);
     final kps = _knowledgePoints;
-    final isCorrect = feedback == 'correct';
-    final isPartial = feedback == 'partial';
-    for (final kp in kps) {
-      await db.knowledgeDao.upsert(
-        knowledgePoint: kp,
+    final oldFeedback = await db.solveRecordDao.updateFeedback(r.id, feedback);
+    if (oldFeedback != null) {
+      await db.knowledgeDao.applyFeedbackTransition(
+        oldFeedback: oldFeedback,
+        newFeedback: feedback,
+        oldKnowledgePoints: kps,
+        newKnowledgePoints: kps,
         subject: r.subject,
-        // 部分错误按「半掌握」计：correct +1、wrong +1
-        deltaCorrect: (isCorrect || isPartial) ? 1 : 0,
-        deltaWrong: (isCorrect || isPartial) ? (isPartial ? 1 : 0) : 1,
       );
     }
-    // 异步上传至后端（失败静默，等下次手动同步重试）
+    final isCorrect = feedback == 'correct';
+    final isPartial = feedback == 'partial';
+    // 异步上传至后端（失败会记入故障日志，等下次手动同步重试）
     sync.uploadFeedback(r.id, feedback);
     if (!mounted) return;
     showGlassSnackBar(

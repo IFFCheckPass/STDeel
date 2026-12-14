@@ -256,31 +256,52 @@ class BackendApi {
     }
   }
 
-  /// 递归收集响应中的 id 字段，兼容多种返回形状：
-  /// `{id}` / `{data:{id}}` / `[{id},...]` / `{items:[{id},...]}`。
+  /// 收集响应中的记录 id（兼容多种返回形状）。
+  ///
+  /// 风险点（T0）：旧实现递归收集响应里**所有** `id` 字段（含 `items`/`data` 嵌套、
+  /// 乃至无关的 `user.id`），调用方仅比对长度相等就按序写回 `remoteId`。
+  /// 后端返回结构稍变就会把**错误的 id 写进本地**，导致后续 PATCH/DELETE 打到
+  /// 别人的记录上（数据串号）。
+  ///
+  /// 现改为：**只取与请求记录一一对应的 id 集合**，按契约优先级依次尝试
+  /// 明确的数据容器（`ids` → `data.ids` → `items[].id` → `data.items[].id` →
+  /// 顶层数组 → 顶层单 `id`），命中即返回，不再混收其它 `id`。
   List<int> _extractIds(dynamic data) {
-    final ids = <int>[];
-    void collect(dynamic v) {
-      if (v is Map) {
-        final id = v['id'];
-        if (id is num) ids.add(id.toInt());
-        final items = v['items'];
-        if (items is List) {
-          for (final it in items) {
-            collect(it);
-          }
-        }
-        final inner = v['data'];
-        if (inner is Map || inner is List) collect(inner);
-      } else if (v is List) {
-        for (final it in v) {
-          collect(it);
+    List<int>? fromList(dynamic v) {
+      if (v is! List) return null;
+      final out = <int>[];
+      for (final it in v) {
+        if (it is num) {
+          out.add(it.toInt());
+        } else if (it is Map && it['id'] is num) {
+          out.add((it['id'] as num).toInt());
+        } else {
+          return null; // 形状不符：整体放弃，避免混入错误 id
         }
       }
+      return out;
     }
 
-    collect(data);
-    return ids;
+    if (data is! Map) {
+      return fromList(data) ?? const <int>[];
+    }
+    final inner = data['data'];
+    // 优先级 1：显式 ids 数组
+    final direct = fromList(data['ids']) ?? fromList(inner is Map ? inner['ids'] : null);
+    if (direct != null) return direct;
+    // 优先级 2：items 容器（仅取 items 内的 id，不碰其它字段）
+    final items = fromList(data['items']) ??
+        fromList(inner is Map ? inner['items'] : null);
+    if (items != null) return items;
+    // 优先级 3：data 为数组
+    if (inner != null) {
+      final fromInner = fromList(inner);
+      if (fromInner != null) return fromInner;
+    }
+    // 优先级 4：单个 id（单条上传）
+    final single = data['id'] ?? (inner is Map ? inner['id'] : null);
+    if (single is num) return <int>[single.toInt()];
+    return const <int>[];
   }
 
   /// PATCH /solve-records/{id}/feedback
