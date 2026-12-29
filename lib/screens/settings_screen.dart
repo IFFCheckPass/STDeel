@@ -445,7 +445,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           // 收纳：缓存情况、故障码记录与日志导出、GitHub 更新
           _ExpCard(
             title: '关于软件',
-            summary: '版本 v0.10.3'
+            summary: '版本 v0.10.4'
                 '${_cacheStats == null ? '' : ' · 缓存 ${_cacheStats!.humanSize}'}',
             icon: Icons.system_update_alt,
             expanded: _expanded.contains('about'),
@@ -456,7 +456,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           const SizedBox(height: 12),
           Center(
             child: Text(
-              '思谛 STDeel · v0.10.3',
+              '思谛 STDeel · v0.10.4',
               style: TextStyle(fontSize: 11, color: G.textFaint),
             ),
           ),

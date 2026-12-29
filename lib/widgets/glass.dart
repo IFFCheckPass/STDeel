@@ -82,6 +82,12 @@ class G {
     return base.copyWith(
       scaffoldBackgroundColor: Colors.transparent,
       canvasColor: Colors.transparent,
+      pageTransitionsTheme: PageTransitionsTheme(
+        builders: {
+          ...base.pageTransitionsTheme.builders,
+          TargetPlatform.android: const _GlassAndroidTransitions(),
+        },
+      ),
       appBarTheme: AppBarTheme(
         centerTitle: true,
         backgroundColor: Colors.transparent,
@@ -227,6 +233,41 @@ class G {
   }
 }
 
+/// 普通转场保持透明。预测返回时两页同时可见，缩放的前景页需要
+/// 自己的玻璃底，防止上一页的文字透过透明 Scaffold。
+class _GlassAndroidTransitions extends PredictiveBackPageTransitionsBuilder {
+  const _GlassAndroidTransitions() : super(fallbackColor: Colors.transparent);
+
+  @override
+  Widget buildTransitions<T>(
+    PageRoute<T> route,
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) {
+    return super.buildTransitions<T>(
+      route,
+      context,
+      animation,
+      secondaryAnimation,
+      route.isFirst || !route.opaque
+          ? child
+          : ValueListenableBuilder<bool>(
+              valueListenable: route.navigator!.userGestureInProgressNotifier,
+              child: child,
+              builder: (_, inProgress, page) => Stack(
+                fit: StackFit.expand,
+                children: [
+                  if (inProgress) const _GlassBackdrop(),
+                  page!,
+                ],
+              ),
+            ),
+    );
+  }
+}
+
 /// 全局液态玻璃背景：深空渐变 + 缓慢漂移的光球
 class GlassBackground extends StatefulWidget {
   const GlassBackground({super.key, this.child});
@@ -258,43 +299,60 @@ class _GlassBackgroundState extends State<GlassBackground>
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: _orbCtrl,
-      builder: (context, child) {
-        final t = Curves.easeInOut.transform(_orbCtrl.value);
-        return Container(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [G.bgTop, G.bgMid, G.bgBottom],
-              stops: const [0, 0.55, 1],
-            ),
+    return _GlassMotion(
+      notifier: _orbCtrl,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          const _GlassBackdrop(),
+          if (widget.child != null) widget.child!,
+        ],
+      ),
+    );
+  }
+}
+
+/// 导航器底层和手势中的页面共用一个时钟，只有光球随帧更新。
+class _GlassMotion extends InheritedNotifier<Animation<double>> {
+  const _GlassMotion({required super.notifier, required super.child});
+}
+
+class _GlassBackdrop extends StatelessWidget {
+  const _GlassBackdrop();
+
+  @override
+  Widget build(BuildContext context) {
+    final motion = context.dependOnInheritedWidgetOfExactType<_GlassMotion>();
+    final t = Curves.easeInOut.transform(motion?.notifier?.value ?? 0);
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [G.bgTop, G.bgMid, G.bgBottom],
+          stops: const [0, 0.55, 1],
+        ),
+      ),
+      child: Stack(
+        children: [
+          // 漂浮光球
+          Positioned(
+            top: -80 + 40 * t,
+            right: -60 + 50 * (1 - t),
+            child: _orb(220, G.accentDeep.withOpacity(0.35)),
           ),
-          child: Stack(
-            children: [
-              // 漂浮光球
-              Positioned(
-                top: -80 + 40 * t,
-                right: -60 + 50 * (1 - t),
-                child: _orb(220, G.accentDeep.withOpacity(0.35)),
-              ),
-              Positioned(
-                bottom: -60 + 50 * t,
-                left: -80 + 40 * (1 - t),
-                child: _orb(260, const Color(0xFF8A6CFF).withOpacity(0.25)),
-              ),
-              Positioned(
-                top: MediaQuery.of(context).size.height * 0.35 + 30 * t,
-                left: -40 + 60 * (1 - t),
-                child: _orb(140, G.mint.withOpacity(0.10)),
-              ),
-              if (widget.child != null) child!,
-            ],
+          Positioned(
+            bottom: -60 + 50 * t,
+            left: -80 + 40 * (1 - t),
+            child: _orb(260, const Color(0xFF8A6CFF).withOpacity(0.25)),
           ),
-        );
-      },
-      child: widget.child,
+          Positioned(
+            top: MediaQuery.of(context).size.height * 0.35 + 30 * t,
+            left: -40 + 60 * (1 - t),
+            child: _orb(140, G.mint.withOpacity(0.10)),
+          ),
+        ],
+      ),
     );
   }
 

@@ -32,7 +32,7 @@
 
 ### 1.1 Flutter SDK
 - 本仓库 `.metadata` 记录的 Flutter revision：`4cf24164269a5ebf0c16a028a00727d0e77bbb05`（stable）。
-- `pubspec.yaml` 要求 `flutter >= 3.35.0`，Dart SDK `>=3.5.0 <4.0.0`。
+- `pubspec.yaml` 要求 `flutter >= 3.44.0`，Dart SDK `>=3.5.0 <4.0.0`。当前依赖锁文件要求 Flutter 3.47.0 及以上，推荐使用与 CI 相同的 3.47.1。
 - 安装（无 Flutter 时）：
   ```bash
   cd /opt
@@ -918,3 +918,11 @@ rm -f android/upload-keystore.jks android/key.properties
 - **签名校验**：`v1=false`、`v2=true`、`v3=false`；证书 SHA-256 `ed7379e8…bf933`；无 `META-INF/*.RSA`。
 - **产物**：`app-0.10.2.apk`（72MB）+ `stdeel-setup-0.10.2.exe`（20MB），同 tag `v0.10.2`（Pre-Release）。
   - 链接：https://github.com/IFFCheckPass/STDeel/releases/tag/v0.10.2
+
+### v0.10.4（本地 Android 测试包，未发布）
+
+- 在 Windows 上使用 Flutter 3.47.1、Dart 3.13.1、JDK 17、Gradle 9.3.1、Android SDK 36、Build Tools 36.0.0、NDK 28.2.13676358 和 CMake 3.22.1。设置 `JAVA_HOME`、`ANDROID_HOME`，将 Flutter 和 platform-tools 加入 `PATH`。
+- 复制工程到临时目录。仅在副本中改用 pub.dev、Google Maven、Maven Central 和已校验的本地 Gradle 发行包，将插件构建脚本统一到项目的 AGP 9.1.0 与 Kotlin 2.4.0。当 Pub 缓存和工程在不同盘符时，在副本的 `android/gradle.properties` 添加 `kotlin.incremental=false`，避免 Kotlin 跨盘增量缓存异常。运行 `flutter pub get`。Dart 包 `sqlite3` 3.8.0 的 Android 原生库下载中断后，按包内 `asset_hashes.dart` 的 SHA-256 校验各 ABI 文件，再放入对应构建缓存。
+- 在副本中将应用 ID 设为 `com.stdeel.steel.qa`、名称设为「思谛测试」。使用本机 Android 调试签名，关闭 v1、v3、v4，仅开启 v2。正式版配置保持原样。此包与正式版数据隔离，不用于覆盖安装。
+- 执行 `flutter test --no-pub`、`flutter analyze --no-pub --no-fatal-infos`、`flutter build apk --release --no-pub --target-platform=android-arm,android-arm64,android-x64`。用 `apksigner verify --verbose --print-certs` 校验签名，用 `aapt dump badging` 核对包名和版本。
+- 产物保存在 `build/app/outputs/flutter-apk/qa/app-0.10.4.apk`。只做本地安装测试，无上传步骤。
